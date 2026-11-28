@@ -64,7 +64,7 @@ void Level::ensure_loaded_around(int cx, int cy, int cz, int radius, WorldFiles 
                     if (loaded_this_frame >= max_loads_per_frame) return;
 
                     auto chunk = std::make_unique<Chunk>(x, y, z);
-                    std::span<uint8_t> voxel_span{ reinterpret_cast<uint8_t*>(chunk->voxels.get()), Chunk::VOLUME };
+                    std::span<uint8_t> voxel_span{ reinterpret_cast<uint8_t*>(chunk->voxels.get()), Chunk::BYTE_VOLUME };
 
                     if (world_files && world_files->get_chunk(x, y, z, voxel_span)) {
                         chunk->decorated = true;
@@ -110,6 +110,7 @@ void Level::ensure_loaded_around(int cx, int cy, int cz, int radius, WorldFiles 
                                 if (it != chunks.end() && it->second) {
                                     it->second->modified = true;
                                     meshes.erase(neighbor_pos);
+                                    water_meshes.erase(neighbor_pos);
                                 }
                             }
                         }
@@ -146,11 +147,12 @@ void Level::unload_distant_chunks(const std::vector<glm::vec3> &player_positions
             if (it->second->modified && global.world_files) {
                 std::span<const uint8_t> voxel_span{ 
                     reinterpret_cast<const uint8_t*>(it->second->voxels.get()), 
-                    Chunk::VOLUME 
+                    Chunk::BYTE_VOLUME 
                 };
                 global.world_files->put(voxel_span, it->first.x, it->first.y, it->first.z);
             }
             meshes.erase(it->first);
+            water_meshes.erase(it->first);
             it = chunks.erase(it);
         } else {
             ++it;
@@ -256,6 +258,7 @@ bool Level::build_meshes(VoxelRenderer *renderer, const std::vector<glm::vec3> &
 
     if (chunk->is_empty()) {
         meshes.erase(target_pos);
+        water_meshes.erase(target_pos);
         chunk->modified = false;
         return false;
     }
@@ -272,7 +275,9 @@ bool Level::build_meshes(VoxelRenderer *renderer, const std::vector<glm::vec3> &
         }
     }
 
-    meshes[target_pos] = renderer->render(chunk, closes);
+    ChunkMeshes result = renderer->render(chunk, closes);
+    meshes[target_pos] = std::move(result.opaque_mesh);
+    water_meshes[target_pos] = std::move(result.water_mesh);
     return true;
 }
 

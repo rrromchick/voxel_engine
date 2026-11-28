@@ -98,6 +98,7 @@ enable_testing()
 add_executable(voxel_tests
     tests/test_lightmap.cpp
     tests/test_lighting.cpp
+    tests/test_physics.cpp
 )
 
 target_link_libraries(voxel_tests PRIVATE

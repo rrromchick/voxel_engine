@@ -59,7 +59,7 @@ static void setup_definitions() {
     global.blocks[BlockId::GRAVEL] = std::make_unique<Block>(BlockId::GRAVEL, 8);
 
     global.blocks[BlockId::WATER] = std::make_unique<Block>(BlockId::WATER, 7);
-    global.blocks[BlockId::WATER]->draw_group = 2;
+    global.blocks[BlockId::WATER]->draw_group = 3;
     global.blocks[BlockId::WATER]->light_passing = true;
     global.blocks[BlockId::WATER]->obstacle = false;
 
@@ -89,7 +89,7 @@ static void setup_definitions() {
     global.blocks[BlockId::COPPER] = std::make_unique<Block>(BlockId::COPPER, 14);
 
     global.blocks[BlockId::LAVA] = std::make_unique<Block>(BlockId::LAVA, 15);
-    global.blocks[BlockId::LAVA]->draw_group = 2;
+    global.blocks[BlockId::LAVA]->draw_group = 3;
     global.blocks[BlockId::LAVA]->light_passing = true;
     global.blocks[BlockId::LAVA]->obstacle = false;
     global.blocks[BlockId::LAVA]->emission[0] = 15;
@@ -313,10 +313,15 @@ void StateGame::process_network_packets() {
                     target_position = initial_pos;
                     player.transform().position = target_position;
                     player.hitbox().position = target_position + glm::vec3(0.0f, player.hitbox().halfsize.y, 0.0f);
+                    camera->position = target_position + glm::vec3(0.0f, 1.6f, 0.0f);
 
                     auto scx = static_cast<int>(std::floor(initial_pos.x / Chunk::WIDTH));
                     auto scy = static_cast<int>(std::floor(initial_pos.y / Chunk::HEIGHT));
                     auto scz = static_cast<int>(std::floor(initial_pos.z / Chunk::DEPTH));
+
+                    global.ecs->level->ensure_loaded_around(
+                        scx, scy, scz, RENDER_DISTANCE, global.world_files.get()
+                    );
 
                     for (int dy = -1; dy <= 1; dy++) {
                         for (int dz = -1; dz <= 1; dz++) {
@@ -515,18 +520,22 @@ void StateGame::render() {
     global.shader->use();
     float intensity = glm::clamp(sun_direction.y * 1.5f + 0.1f, 0.05f, 1.0f);
     global.shader->uniform_1f("u_skylight_intensity", intensity);
-    
-    global.shader->use();
     global.shader->uniform_matrix("u_projview", camera->get_projection() * camera->get_view());
     global.shader->uniform_1f("u_gamma", 2.2f);
     global.shader->uniform_3f("u_sky_light_color", 0.2f, 0.3f, 0.4f);
+    global.shader->uniform_1f("u_time", static_cast<float>(glfwGetTime()));
 
     const auto cam_cx = static_cast<int>(std::floor(camera->position.x / Chunk::WIDTH));
     const auto cam_cy = static_cast<int>(std::floor(camera->position.y / Chunk::HEIGHT));
     const auto cam_cz = static_cast<int>(std::floor(camera->position.z / Chunk::DEPTH));
-    
+
     global.texture->bind();
     auto *level = global.ecs->level.get();
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+
     for (auto &[pos, chunk] : level->chunks) {
         if (!chunk) continue;
 
@@ -547,12 +556,65 @@ void StateGame::render() {
         global.shader->uniform_matrix("u_model", model);
         mesh_it->second->draw(GL_TRIANGLES);
     }
-    
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+
+    struct RenderChunkEntry {
+        Chunk *chunk;
+        Mesh *mesh;
+        float dist_sq;
+    };
+
+    std::vector<RenderChunkEntry> sorted_water_chunks;
+    sorted_water_chunks.reserve(level->chunks.size());
+
+    for (auto &[pos, chunk] : level->chunks) {
+        if (!chunk) continue;
+
+        if (std::abs(pos.x - cam_cx) > RENDER_DISTANCE || 
+            std::abs(pos.y - cam_cy) > RENDER_DISTANCE ||
+            std::abs(pos.z - cam_cz) > RENDER_DISTANCE) {
+            continue;
+        }
+
+        auto mesh_it = level->water_meshes.find(pos);
+        if (mesh_it == level->water_meshes.end() || !mesh_it->second) continue;
+
+        glm::vec3 chunk_center(
+            (chunk->x + 0.5f) * Chunk::WIDTH,
+            (chunk->y + 0.5f) * Chunk::HEIGHT,
+            (chunk->z + 0.5f) * Chunk::DEPTH
+        );
+        glm::vec3 diff = chunk_center - camera->position;
+        sorted_water_chunks.push_back({ chunk.get(), mesh_it->second.get(), glm::dot(diff, diff) });
+    }
+
+    std::sort(sorted_water_chunks.begin(), sorted_water_chunks.end(),
+        [](const RenderChunkEntry &a, const RenderChunkEntry &b) {
+            return a.dist_sq > b.dist_sq;
+        });
+
+    for (const auto &entry : sorted_water_chunks) {
+        glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(
+            entry.chunk->x * Chunk::WIDTH + 0.5f,
+            entry.chunk->y * Chunk::HEIGHT + 0.5f,
+            entry.chunk->z * Chunk::DEPTH + 0.5f));
+
+        global.shader->uniform_matrix("u_model", model);
+        entry.mesh->draw(GL_TRIANGLES);
+    }
+
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);   
+
     global.entity_shader->use();
     global.entity_shader->uniform_matrix("u_projview", camera->get_projection() * camera->get_view());
     global.entity_shader->uniform_1f("u_gamma", 2.2f);
     global.entity_shader->uniform_3f("u_sky_light_color", 0.2f, 0.3f, 0.4f);
     global.entity_shader->uniform_1f("u_skylight_intensity", intensity);
+    global.entity_shader->uniform_1f("u_time", 0.0f);
 
     for (std::size_t i = 0; i < global.ecs->size; i++) {
         auto current_id = static_cast<EntityId>(i);
@@ -746,8 +808,12 @@ void StateGame::update() {
         RENDER_DISTANCE, global.world_files.get()
     );
 
-    level->decorate_visible(player_positions);
-    level->build_meshes(renderer.get(), player_positions);
+    for (int i = 0; i < 4; ++i) {
+        if (!level->decorate_visible(player_positions)) break;
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (!level->build_meshes(renderer.get(), player_positions)) break;
+    }
 
     if (wnd->grabbed && !show_inventory) {
         float sensitivity = 1.5f;

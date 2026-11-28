@@ -15,8 +15,8 @@ FluidType PhysicsSolver::check_fluid(Level *level, const glm::vec3 &pos, const g
 
     auto min_x = static_cast<int>(std::floor(pos.x - half.x + E));
     auto max_x = static_cast<int>(std::floor(pos.x + half.x - E));
-    auto min_y = static_cast<int>(std::floor(pos.y - half.y + E));
-    auto max_y = static_cast<int>(std::floor(pos.y + half.y - E));
+    auto min_y = static_cast<int>(std::floor(pos.y + E));
+    auto max_y = static_cast<int>(std::floor(pos.y + half.y * 2.0f - E));
     auto min_z = static_cast<int>(std::floor(pos.z - half.z + E));
     auto max_z = static_cast<int>(std::floor(pos.z + half.z - E));
 
@@ -128,6 +128,11 @@ void PhysicsSolver::step_entity(
         vel.y += gravity.y * gravity_scale * dt;
 
         if (is_swimming_up) {
+            if (vel.y < 1.5f && !check_collision(pos + glm::vec3(0.0f, 0.05f, 0.0f))) {
+                vel.y = 1.5f;
+                hitbox.grounded = false;
+            }
+
             auto head_x = static_cast<int>(std::floor(pos.x));
             auto head_y = static_cast<int>(std::floor(pos.y + half.y * 2.0f + 0.1f));
             auto head_z = static_cast<int>(std::floor(pos.z));
@@ -271,4 +276,150 @@ void PhysicsSolver::step_entity(
     }
 
     hitbox.position = pos + glm::vec3(0.0f, half.y, 0.0f);
+}
+
+void PhysicsSolver::resolve_collisions(ECS &ecs) {
+    auto *level = ecs.level.get();
+    if (!level) return;
+
+    auto hits_obstacle_at_feet = [&](const glm::vec3 &feet_pos, const glm::vec3 &half) -> bool {
+        auto min_x = static_cast<int>(std::floor(feet_pos.x - half.x + E));
+        auto max_x = static_cast<int>(std::floor(feet_pos.x + half.x - E));
+        auto min_y = static_cast<int>(std::floor(feet_pos.y + E));
+        auto max_y = static_cast<int>(std::floor(feet_pos.y + half.y * 2.0f - E));
+        auto min_z = static_cast<int>(std::floor(feet_pos.z - half.z + E));
+        auto max_z = static_cast<int>(std::floor(feet_pos.z + half.z - E));
+
+        for (int x = min_x; x <= max_x; ++x) {
+            for (int y = min_y; y <= max_y; ++y) {
+                for (int z = min_z; z <= max_z; ++z) {
+                    if (level->is_obstacle(x, y, z)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
+    auto sync_hitbox = [](TransformComponent &tr, HitboxComponent &hb) {
+        hb.position = tr.position + glm::vec3(0.0f, hb.halfsize.y, 0.0f);
+    };
+
+    for (std::size_t i = 0; i < ecs.size; ++i) {
+        ECS::Object obj_a{ &ecs, static_cast<EntityId>(i) };
+        if (!obj_a.is_valid() || !obj_a.has<HitboxComponent>() || !obj_a.has<TransformComponent>()) continue;
+
+        auto &tr_a = obj_a.get<TransformComponent>();
+        auto &hb_a = obj_a.get<HitboxComponent>();
+        sync_hitbox(tr_a, hb_a);
+
+        for (std::size_t j = i + 1; j < ecs.size; ++j) {
+            ECS::Object obj_b{ &ecs, static_cast<EntityId>(j) };
+            if (!obj_b.is_valid() || !obj_b.has<HitboxComponent>() || !obj_b.has<TransformComponent>()) continue;
+
+            auto &tr_b = obj_b.get<TransformComponent>();
+            auto &hb_b = obj_b.get<HitboxComponent>();
+            sync_hitbox(tr_b, hb_b);
+
+            glm::vec3 min_a { tr_a.position.x - hb_a.halfsize.x, tr_a.position.y, tr_a.position.z - hb_a.halfsize.z };
+            glm::vec3 max_a { tr_a.position.x + hb_a.halfsize.x, tr_a.position.y + hb_a.halfsize.y * 2.0f, tr_a.position.z + hb_a.halfsize.z };
+            glm::vec3 min_b { tr_b.position.x - hb_b.halfsize.x, tr_b.position.y, tr_b.position.z - hb_b.halfsize.z };
+            glm::vec3 max_b { tr_b.position.x + hb_b.halfsize.x, tr_b.position.y + hb_b.halfsize.y * 2.0f, tr_b.position.z + hb_b.halfsize.z };
+
+            bool overlap_x = (min_a.x < max_b.x) && (max_a.x > min_b.x);
+            bool overlap_y = (min_a.y < max_b.y) && (max_a.y > min_b.y);
+            bool overlap_z = (min_a.z < max_b.z) && (max_a.z > min_b.z);
+
+            if (!(overlap_x && overlap_y && overlap_z)) continue;
+
+            float depth_x = std::min(max_a.x - min_b.x, max_b.x - min_a.x);
+            float depth_y = std::min(max_a.y - min_b.y, max_b.y - min_a.y);
+            float depth_z = std::min(max_a.z - min_b.z, max_b.z - min_a.z);
+
+            if (depth_y < depth_x && depth_y < depth_z) {
+                if (tr_a.position.y >= tr_b.position.y && hb_a.velocity.y <= 0.0f) {
+                    glm::vec3 cand = tr_a.position;
+                    cand.y = max_b.y + E;
+                    if (!hits_obstacle_at_feet(cand, hb_a.halfsize)) {
+                        tr_a.position = cand;
+                        hb_a.velocity.y = 0.0f;
+                        hb_a.grounded = true;
+                        sync_hitbox(tr_a, hb_a);
+                    }
+                } else if (tr_b.position.y > tr_a.position.y && hb_b.velocity.y <= 0.0f) {
+                    glm::vec3 cand = tr_b.position;
+                    cand.y = max_a.y + E;
+                    if (!hits_obstacle_at_feet(cand, hb_b.halfsize)) {
+                        tr_b.position = cand;
+                        hb_b.velocity.y = 0.0f;
+                        hb_b.grounded = true;
+                        sync_hitbox(tr_b, hb_b);
+                    }
+                }
+            } else if (depth_x < depth_z) {
+                float sign = (hb_a.position.x < hb_b.position.x) ? -1.0f : 1.0f;
+                float half_push = depth_x * 0.5f;
+
+                glm::vec3 cand_a_half = tr_a.position;
+                cand_a_half.x += sign * half_push;
+                glm::vec3 cand_b_half = tr_b.position;
+                cand_b_half.x -= sign * half_push;
+
+                bool ok_a_half = !hits_obstacle_at_feet(cand_a_half, hb_a.halfsize);
+                bool ok_b_half = !hits_obstacle_at_feet(cand_b_half, hb_b.halfsize);
+
+                if (ok_a_half && ok_b_half) {
+                    tr_a.position = cand_a_half;
+                    tr_b.position = cand_b_half;
+                } else if (ok_a_half) {
+                    glm::vec3 cand_a_full = tr_a.position;
+                    cand_a_full.x += sign * depth_x;
+                    tr_a.position = !hits_obstacle_at_feet(cand_a_full, hb_a.halfsize) ? cand_a_full : cand_a_half;
+                    hb_b.velocity.x = 0.0f;
+                } else if (ok_b_half) {
+                    glm::vec3 cand_b_full = tr_b.position;
+                    cand_b_full.x -= sign * depth_x;
+                    tr_b.position = !hits_obstacle_at_feet(cand_b_full, hb_b.halfsize) ? cand_b_full : cand_b_half;
+                    hb_a.velocity.x = 0.0f;
+                } else {
+                    hb_a.velocity.x = 0.0f;
+                    hb_b.velocity.x = 0.0f;
+                }
+                sync_hitbox(tr_a, hb_a);
+                sync_hitbox(tr_b, hb_b);
+            } else {
+                float sign = (hb_a.position.z < hb_b.position.z) ? -1.0f : 1.0f;
+                float half_push = depth_z * 0.5f;
+
+                glm::vec3 cand_a_half = tr_a.position;
+                cand_a_half.z += sign * half_push;
+                glm::vec3 cand_b_half = tr_b.position;
+                cand_b_half.z -= sign * half_push;
+
+                bool ok_a_half = !hits_obstacle_at_feet(cand_a_half, hb_a.halfsize);
+                bool ok_b_half = !hits_obstacle_at_feet(cand_b_half, hb_b.halfsize);
+
+                if (ok_a_half && ok_b_half) {
+                    tr_a.position = cand_a_half;
+                    tr_b.position = cand_b_half;
+                } else if (ok_a_half) {
+                    glm::vec3 cand_a_full = tr_a.position;
+                    cand_a_full.z += sign * depth_z;
+                    tr_a.position = !hits_obstacle_at_feet(cand_a_full, hb_a.halfsize) ? cand_a_full : cand_a_half;
+                    hb_b.velocity.z = 0.0f;
+                } else if (ok_b_half) {
+                    glm::vec3 cand_b_full = tr_b.position;
+                    cand_b_full.z -= sign * depth_z;
+                    tr_b.position = !hits_obstacle_at_feet(cand_b_full, hb_b.halfsize) ? cand_b_full : cand_b_half;
+                    hb_a.velocity.z = 0.0f;
+                } else {
+                    hb_a.velocity.z = 0.0f;
+                    hb_b.velocity.z = 0.0f;
+                }
+                sync_hitbox(tr_a, hb_a);
+                sync_hitbox(tr_b, hb_b);
+            }
+        }
+    }
 }

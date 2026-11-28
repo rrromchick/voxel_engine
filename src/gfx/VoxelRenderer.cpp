@@ -9,8 +9,8 @@
 #include <cmath>
 
 namespace gfx {
-    constexpr std::size_t VERTEX_SIZE = 3 + 2 + 4;
-    constexpr std::array<int, 4> CHUNK_ATTRS = { 3, 2, 4, 0 };
+    constexpr std::size_t VERTEX_SIZE = 3 + 2 + 4 + 1;
+    constexpr std::array<int, 5> CHUNK_ATTRS = { 3, 2, 4, 1, 0 };
     constexpr int ATLAS_TILES_PER_ROW = 16;
     constexpr float UV_SIZE = 1.0f / static_cast<float>(ATLAS_TILES_PER_ROW);
     constexpr float UV_EPSILON = 0.0005f;
@@ -160,14 +160,19 @@ namespace gfx {
 using namespace gfx;
 
 VoxelRenderer::VoxelRenderer(std::size_t capacity) : capacity(capacity) {
-    buffer.reserve(capacity * VERTEX_SIZE * 6);
+    opaque_buffer.reserve(capacity * VERTEX_SIZE * 6);
+    water_buffer.reserve(capacity * VERTEX_SIZE * 6);
 }
 
-std::unique_ptr<Mesh> VoxelRenderer::render(
-    Chunk *chunk, const std::vector<Chunk *> &chunks) {
-    buffer.clear();
+ChunkMeshes VoxelRenderer::render(Chunk *chunk, const std::vector<Chunk *> &chunks) {
+    opaque_buffer.clear();
+    water_buffer.clear();
+
     if (!chunk) {
-        return std::make_unique<Mesh>(buffer, CHUNK_ATTRS);
+        return {
+            std::make_unique<Mesh>(opaque_buffer, CHUNK_ATTRS),
+            std::make_unique<Mesh>(water_buffer, CHUNK_ATTRS)
+        };
     }
 
     auto resolve_neighbor = [&](int x, int y, int z, Chunk *&out_chunk, int &lx, int &ly, int &lz) -> bool {
@@ -198,7 +203,7 @@ std::unique_ptr<Mesh> VoxelRenderer::render(
         return true;
     };
 
-    auto is_blocked = [&](int x, int y, int z, unsigned char group) -> bool {
+    auto is_blocked = [&](int x, int y, int z, unsigned char group, bool is_fluid) -> bool {
         Chunk *target_chunk = nullptr;
         int lx = 0, ly = 0, lz = 0;
         if (!resolve_neighbor(x, y, z, target_chunk, lx, ly, lz)) {
@@ -209,7 +214,13 @@ std::unique_ptr<Mesh> VoxelRenderer::render(
         if (block_id == 0) return false;
 
         const auto *block = global.blocks[block_id].get();
-        return block && (block->draw_group == group);
+        if (!block) return false;
+
+        if (is_fluid && block->draw_group == 3) return true;
+        if (block->draw_group == group) return true;
+        if (is_fluid && block->obstacle && block->draw_group == 0) return true;
+
+        return false;
     };
 
     auto get_light_raw = [&](int x, int y, int z, int channel) -> float {
@@ -236,25 +247,29 @@ std::unique_ptr<Mesh> VoxelRenderer::render(
     };
 
     auto emit_vertex = [&](
+        std::vector<float> &target_buffer,
         float vx, float vy, float vz,
         float u, float v,
-        float lr, float lg, float lb, float ls) {
-        buffer.push_back(vx);
-        buffer.push_back(vy);
-        buffer.push_back(vz);
+        float lr, float lg, float lb, float ls,
+        float fluid_flag) {
+        target_buffer.push_back(vx);
+        target_buffer.push_back(vy);
+        target_buffer.push_back(vz);
 
-        buffer.push_back(u);
-        buffer.push_back(v);
-        buffer.push_back(lr);
-        buffer.push_back(lg);
-        buffer.push_back(lb);
-        buffer.push_back(ls);
+        target_buffer.push_back(u);
+        target_buffer.push_back(v);
+        target_buffer.push_back(lr);
+        target_buffer.push_back(lg);
+        target_buffer.push_back(lb);
+        target_buffer.push_back(ls);
+        target_buffer.push_back(fluid_flag);
     };
 
     for (int y = 0; y < Chunk::HEIGHT; ++y) {
         for (int z = 0; z < Chunk::DEPTH; ++z) {
             for (int x = 0; x < Chunk::WIDTH; ++x) {
-                const uint8_t id = chunk->voxels[voxel_offset(x, y, z)].id;
+                const voxel &vox = chunk->voxels[voxel_offset(x, y, z)];
+                const uint8_t id = vox.id;
                 if (id == 0) continue;
 
                 const auto *block = global.blocks[id].get();
@@ -269,18 +284,41 @@ std::unique_ptr<Mesh> VoxelRenderer::render(
 
                     for (const auto &pv : PLANT_QUADS) {
                         emit_vertex(
+                            opaque_buffer,
                             static_cast<float>(x) + pv.x,
                             static_cast<float>(y) + pv.y,
                             static_cast<float>(z) + pv.z,
                             uv.u_min + pv.u * (uv.u_max - uv.u_min),
                             uv.v_min + pv.v * (uv.v_max - uv.v_min),
-                            lr, lg, lb, ls
+                            lr, lg, lb, ls, 0.0f
                         );
                     }
                     continue;
                 }
 
                 const unsigned char group = block->draw_group;
+                const bool is_water = (id == BlockId::WATER);
+                const bool is_lava  = (id == BlockId::LAVA);
+                const bool is_fluid = is_water || is_lava;
+
+                std::vector<float> &current_buffer = is_fluid ? water_buffer : opaque_buffer;
+
+                bool fluid_surface = false;
+                float top_y_offset = 0.5f;
+                if (is_fluid) {
+                    Chunk *above_chunk = nullptr;
+                    int alx = 0, aly = 0, alz = 0;
+                    uint8_t above_id = 0;
+                    if (resolve_neighbor(x, y + 1, z, above_chunk, alx, aly, alz)) {
+                        above_id = above_chunk->voxels[voxel_offset(alx, aly, alz)].id;
+                    }
+
+                    fluid_surface = (above_id != id);
+                    if (fluid_surface) {
+                        uint8_t flow_level = vox.states & 0x07;
+                        top_y_offset = std::max(0.10f, 0.38f - (static_cast<float>(flow_level) * 0.04f));
+                    }
+                }
 
                 for (std::size_t f = 0; f < FACES.size(); ++f) {
                     const auto &face = FACES[f];
@@ -288,14 +326,27 @@ std::unique_ptr<Mesh> VoxelRenderer::render(
                     const int target_y = y + face.dy;
                     const int target_z = z + face.dz;
 
-                    if (is_blocked(target_x, target_y, target_z, group)) {
+                    if (is_blocked(target_x, target_y, target_z, group, is_fluid)) {
                         continue;
                     }
 
-                    const UvBounds uv = compute_uv_bounds(block->texture_faces[face.texture_face_idx]);
+                    const auto uv = compute_uv_bounds(block->texture_faces[face.texture_face_idx]);
 
                     for (std::size_t v_idx = 0; v_idx < 6; ++v_idx) {
                         const auto &v_data = FACE_VERTICES[f][v_idx];
+
+                        float vy_local = v_data.y;
+                        float fluid_flag = 0.0f;
+
+                        if (is_water) {
+                            fluid_flag = (fluid_surface && v_data.y > 0.0f) ? 1.0f : -1.0f;
+                        } else if (is_lava) {
+                            fluid_flag = (fluid_surface && v_data.y > 0.0f) ? 2.0f : -2.0f;
+                        }
+
+                        if (is_fluid && fluid_surface && vy_local > 0.0f) {
+                            vy_local = top_y_offset;
+                        }
 
                         const float lr = compute_vertex_light(
                             target_x, target_y, target_z, 0,
@@ -322,12 +373,13 @@ std::unique_ptr<Mesh> VoxelRenderer::render(
                             face.factor);
 
                         emit_vertex(
+                            current_buffer,
                             static_cast<float>(x) + v_data.x,
-                            static_cast<float>(y) + v_data.y,
+                            static_cast<float>(y) + vy_local,
                             static_cast<float>(z) + v_data.z,
                             uv.u_min + v_data.u_mod * (uv.u_max - uv.u_min),
                             uv.v_min + v_data.v_mod * (uv.v_max - uv.v_min),
-                            lr, lg, lb, ls
+                            lr, lg, lb, ls, fluid_flag
                         );
                     }
                 }
@@ -335,5 +387,8 @@ std::unique_ptr<Mesh> VoxelRenderer::render(
         }
     }
 
-    return std::make_unique<Mesh>(buffer, CHUNK_ATTRS);
+    return {
+        std::make_unique<Mesh>(opaque_buffer, CHUNK_ATTRS),
+        std::make_unique<Mesh>(water_buffer, CHUNK_ATTRS)
+    };
 }

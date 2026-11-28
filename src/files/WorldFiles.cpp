@@ -47,7 +47,7 @@ static bool calculate_chunk_index(int x, int y, int z, int &region_x, int &regio
 }
 
 void WorldFiles::put(std::span<const uint8_t> chunk_data, int x, int y, int z) {
-    assert(chunk_data.size() >= Chunk::VOLUME);
+    assert(chunk_data.size() >= Chunk::BYTE_VOLUME);
 
     int region_x, region_z;
     std::size_t chunk_idx;
@@ -64,10 +64,10 @@ void WorldFiles::put(std::span<const uint8_t> chunk_data, int x, int y, int z) {
     auto &chunk = region[chunk_idx];
 
     if (!chunk) {
-        chunk = std::make_unique<uint8_t[]>(Chunk::VOLUME);
+        chunk = std::make_unique<uint8_t[]>(Chunk::BYTE_VOLUME);
     }
 
-    std::copy_n(chunk_data.begin(), Chunk::VOLUME, chunk.get());
+    std::copy_n(chunk_data.begin(), Chunk::BYTE_VOLUME, chunk.get());
 }
 
 void WorldFiles::write_region_to_file(int rx, int rz) {
@@ -91,7 +91,7 @@ void WorldFiles::write() {
 }
 
 bool WorldFiles::get_chunk(int x, int y, int z, std::span<uint8_t> out) {
-    assert(out.size() >= Chunk::VOLUME);
+    assert(out.size() >= Chunk::BYTE_VOLUME);
 
     int region_x, region_z;
     std::size_t chunk_idx;
@@ -109,12 +109,12 @@ bool WorldFiles::get_chunk(int x, int y, int z, std::span<uint8_t> out) {
         return read_chunk(x, y, z, out);
     }
     
-    std::copy_n(chunk_ptr.get(), Chunk::VOLUME, out.begin());
+    std::copy_n(chunk_ptr.get(), Chunk::BYTE_VOLUME, out.begin());
     return true;
 }
 
 bool WorldFiles::read_chunk(int x, int y, int z, std::span<uint8_t> out) {
-    assert(out.size() >= Chunk::VOLUME);
+    assert(out.size() >= Chunk::BYTE_VOLUME);
 
     int region_x, region_z;
     std::size_t chunk_index;
@@ -144,7 +144,7 @@ bool WorldFiles::read_chunk(int x, int y, int z, std::span<uint8_t> out) {
     std::size_t compressed_size = bytes_to_uint32(std::span<const uint8_t>(
         reinterpret_cast<const uint8_t*>(&raw_offset), 4));
     
-    if (compressed_size == 0 || compressed_size > Chunk::VOLUME * 2) {
+    if (compressed_size == 0 || compressed_size > Chunk::BYTE_VOLUME * 2) {
         return false;
     }
 
@@ -164,13 +164,13 @@ unsigned int WorldFiles::write_region(
     if (offset > out.size()) return 0;
 
     std::fill_n(out.begin(), offset, 0);
-    std::vector<uint8_t> compressed(Chunk::VOLUME * 2);
+    std::vector<uint8_t> compressed(Chunk::BYTE_VOLUME * 2);
 
     for (std::size_t i = 0; i < REGION_VOL; i++) {
         auto &chunk_ptr = region[i];
 
         if (!chunk_ptr) {
-            auto temp_chunk = std::make_unique<uint8_t[]>(Chunk::VOLUME);
+            auto temp_chunk = std::make_unique<uint8_t[]>(Chunk::BYTE_VOLUME);
 
             auto local_x = i % REGION_SIZE;
             auto local_z = (i / REGION_SIZE) % REGION_SIZE;
@@ -181,7 +181,7 @@ unsigned int WorldFiles::write_region(
             int chunk_y = local_y;
 
             if (read_chunk(chunk_x, chunk_y, chunk_z, std::span<uint8_t>(
-                    temp_chunk.get(), Chunk::VOLUME))) {
+                    temp_chunk.get(), Chunk::BYTE_VOLUME))) {
                 chunk_ptr = std::move(temp_chunk);
             }
         }
@@ -190,7 +190,7 @@ unsigned int WorldFiles::write_region(
             uint32_to_bytes(0, out.subspan(i * 4, 4));
         } else {
             auto compressed_size = static_cast<unsigned int>(File::compress_rle(
-                std::span<const uint8_t>(chunk_ptr.get(), Chunk::VOLUME), compressed));
+                std::span<const uint8_t>(chunk_ptr.get(), Chunk::BYTE_VOLUME), compressed));
             
             if (offset + 4 + compressed_size > out.size()) {
                 return 0;

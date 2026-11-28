@@ -4,6 +4,7 @@
 
 struct voxel {
     uint8_t id;
+    uint8_t states;
 };
 
 struct Lightmap;
@@ -15,6 +16,8 @@ struct Chunk {
 
 	static constexpr auto VOLUME = 
 		WIDTH * HEIGHT * DEPTH;
+
+    static constexpr auto BYTE_VOLUME = VOLUME * sizeof(voxel);
 
     bool modified = true;
 	bool decorated = false;

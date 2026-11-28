@@ -117,8 +117,8 @@ static void trigger_async_save(bool force_all = false) {
             task.x = chunk->x;
             task.y = chunk->y;
             task.z = chunk->z;
-            task.voxels.resize(Chunk::VOLUME);
-            std::memcpy(task.voxels.data(), chunk->voxels.get(), Chunk::VOLUME);
+            task.voxels.resize(Chunk::BYTE_VOLUME);
+            std::memcpy(task.voxels.data(), chunk->voxels.get(), Chunk::BYTE_VOLUME);
             
             snapshot.push_back(std::move(task));
             chunk->modified = false;
@@ -198,7 +198,7 @@ static void setup_server_definitions() {
     global.blocks[BlockId::GRAVEL] = std::make_unique<Block>(BlockId::GRAVEL, 8);
 
     global.blocks[BlockId::WATER] = std::make_unique<Block>(BlockId::WATER, 7);
-    global.blocks[BlockId::WATER]->draw_group = 2;
+    global.blocks[BlockId::WATER]->draw_group = 3;
     global.blocks[BlockId::WATER]->light_passing = true;
     global.blocks[BlockId::WATER]->obstacle = false;
 
@@ -228,7 +228,7 @@ static void setup_server_definitions() {
     global.blocks[BlockId::COPPER] = std::make_unique<Block>(BlockId::COPPER, 14);
 
     global.blocks[BlockId::LAVA] = std::make_unique<Block>(BlockId::LAVA, 15);
-    global.blocks[BlockId::LAVA]->draw_group = 2;
+    global.blocks[BlockId::LAVA]->draw_group = 3;
     global.blocks[BlockId::LAVA]->light_passing = true;
     global.blocks[BlockId::LAVA]->obstacle = false;
     global.blocks[BlockId::LAVA]->emission[0] = 15;
@@ -261,137 +261,6 @@ void process_client_disconnect(const std::shared_ptr<Connection> &client) {
     Packet despawn_packet(PacketType::EntityDespawn);
     despawn_packet.write<uint32_t>(entity_id);
     broadcast_packet_all(despawn_packet);
-}
-
-void resolve_entity_collisions(ECS &ecs) {
-    auto is_solid = [&](const glm::vec3 &pos, const glm::vec3 &halfsize) {
-        if (!ecs.level) return false;
-        
-        glm::vec3 min_b = pos - halfsize + glm::vec3(0.05f);
-        glm::vec3 max_b = pos + halfsize - glm::vec3(0.05f);
-
-        int x1 = static_cast<int>(std::floor(min_b.x));
-        int x2 = static_cast<int>(std::floor(max_b.x));
-        int y1 = static_cast<int>(std::floor(min_b.y));
-        int y2 = static_cast<int>(std::floor(max_b.y));
-        int z1 = static_cast<int>(std::floor(min_b.z));
-        int z2 = static_cast<int>(std::floor(max_b.z));
-
-        for (int x = x1; x <= x2; x++) {
-            for (int y = y1; y <= y2; y++) {
-                for (int z = z1; z <= z2; z++) {
-                    uint8_t block_id = ecs.level->get_voxel_id(x, y, z);
-                    if (block_id != 0 && global.blocks[block_id] && global.blocks[block_id]->obstacle) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    };
-
-    for (std::size_t i = 0; i < ecs.size; i++) {
-        ECS::Object obj_a { &ecs, static_cast<EntityId>(i) };
-        if (!obj_a.is_valid() || !obj_a.has<HitboxComponent>() || !obj_a.has<TransformComponent>()) continue;
-
-        auto &hb_a = obj_a.get<HitboxComponent>();
-
-        for (std::size_t j = i + 1; j < ecs.size; j++) {
-            ECS::Object obj_b { &ecs, static_cast<EntityId>(j) };
-            if (!obj_b.is_valid() || !obj_b.has<HitboxComponent>() || !obj_b.has<TransformComponent>()) continue;
-            
-            auto &hb_b = obj_b.get<HitboxComponent>();
-
-            glm::vec3 min_a = hb_a.position - hb_a.halfsize;
-            glm::vec3 max_a = hb_a.position + hb_a.halfsize;
-            glm::vec3 min_b = hb_b.position - hb_b.halfsize;
-            glm::vec3 max_b = hb_b.position + hb_b.halfsize;
-
-            bool overlap_x = (min_a.x < max_b.x) && (max_a.x > min_b.x);
-            bool overlap_y = (min_a.y < max_b.y) && (max_a.y > min_b.y);
-            bool overlap_z = (min_a.z < max_b.z) && (max_a.z > min_b.z);
-
-            if (overlap_x && overlap_y && overlap_z) {
-                float overlap_depth_x = std::min(max_a.x - min_b.x, max_b.x - min_a.x);
-                float overlap_depth_y = std::min(max_a.y - min_b.y, max_b.y - min_a.y);
-                float overlap_depth_z = std::min(max_a.z - min_b.z, max_b.z - min_a.z);
-
-                if (overlap_depth_y < overlap_depth_x && overlap_depth_y < overlap_depth_z) {
-                    if (hb_a.position.y > hb_b.position.y) {
-                        float target_y_a = (hb_b.position.y + hb_b.halfsize.y) + hb_a.halfsize.y;
-                        glm::vec3 test_pos_a = hb_a.position;
-                        test_pos_a.y = target_y_a;
-
-                        if (!is_solid(test_pos_a, hb_a.halfsize)) {
-                            hb_a.position = test_pos_a;
-                            hb_a.velocity.y = 0.0f;
-                            hb_a.grounded = true;
-                        }
-                    } else {
-                        float target_y_b = (hb_a.position.y + hb_a.halfsize.y) + hb_b.halfsize.y;
-                        glm::vec3 test_pos_b = hb_b.position;
-                        test_pos_b.y = target_y_b;
-
-                        if (!is_solid(test_pos_b, hb_b.halfsize)) {
-                            hb_b.position = test_pos_b;
-                            hb_b.velocity.y = 0.0f;
-                            hb_b.grounded = true;
-                        }
-                    }
-                } else {
-                    if (overlap_depth_x < overlap_depth_z) {
-                        float push_x = overlap_depth_x * 0.5f;
-                        glm::vec3 test_pos_a = hb_a.position;
-                        glm::vec3 test_pos_b = hb_b.position;
-
-                        if (hb_a.position.x < hb_b.position.x) {
-                            test_pos_a.x -= push_x;
-                            test_pos_b.x += push_x;
-                        } else {
-                            test_pos_a.x += push_x;
-                            test_pos_b.x -= push_x;
-                        }
-
-                        bool solid_a = is_solid(test_pos_a, hb_a.halfsize);
-                        bool solid_b = is_solid(test_pos_b, hb_b.halfsize);
-
-                        if (!solid_a && !solid_b) {
-                            hb_a.position = test_pos_a;
-                            hb_b.position = test_pos_b;
-                        } else if (!solid_a) {
-                            hb_a.position = test_pos_a;
-                        } else if (!solid_b) {
-                            hb_b.position = test_pos_b;
-                        }
-                    } else {
-                        float push_z = overlap_depth_z * 0.5f;
-                        glm::vec3 test_pos_a = hb_a.position;
-                        glm::vec3 test_pos_b = hb_b.position;
-
-                        if (hb_a.position.z < hb_b.position.z) {
-                            test_pos_a.z -= push_z;
-                            test_pos_b.z += push_z;
-                        } else {
-                            test_pos_a.z += push_z;
-                            test_pos_b.z -= push_z;
-                        }
-
-                        bool solid_a = is_solid(test_pos_a, hb_a.halfsize);
-                        bool solid_b = is_solid(test_pos_b, hb_b.halfsize);
-
-                        if (!solid_a && !solid_b) {
-                            hb_a.position = test_pos_a;
-                            hb_b.position = test_pos_b;
-                        } else if (!solid_a) {
-                            hb_a.position = test_pos_a;
-                        } else if (!solid_b) {
-                            hb_b.position = test_pos_b;
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 void process_client_packet(const std::shared_ptr<Connection> &client, Packet &packet) {
@@ -589,9 +458,14 @@ void process_client_packet(const std::shared_ptr<Connection> &client, Packet &pa
                     }
                 }
 
-                if (in.jump && hb.grounded) {
-                    hb.velocity.y = 7.5f;
-                    hb.grounded = false;
+                if (in.jump) {
+                    auto fluid = PhysicsSolver::check_fluid(global.ecs->level.get(), trans.position, hb.halfsize);
+                    if (fluid != FluidType::NONE) {
+                        in.is_swimming_up = true;
+                    } else if (hb.grounded) {
+                        hb.velocity.y = 7.5f;
+                        hb.grounded = false;
+                    }
                 }
             }
             break;
@@ -745,7 +619,7 @@ int main(int argc, char *argv[]) {
     register_server_components(*global.ecs);
 
     global.generator = std::make_unique<WorldGenerator>();
-    global.world_files = std::make_unique<WorldFiles>("world/", REGION_VOL * (Chunk::VOLUME * 2 + 8));
+    global.world_files = std::make_unique<WorldFiles>("world/", REGION_VOL * (Chunk::BYTE_VOLUME * 2 + 8));
     global.lighting = std::make_unique<Lighting>();
 
     if (server_db.init()) {
@@ -866,7 +740,7 @@ int main(int argc, char *argv[]) {
             }
 
             physics_solver->step(dt, 4);
-            resolve_entity_collisions(*global.ecs);
+            physics_solver->resolve_collisions(*global.ecs);
 
             for (std::size_t i = 0; i < global.ecs->size; i++) {
                 ECS::Object obj_a { global.ecs.get(), static_cast<EntityId>(i) };

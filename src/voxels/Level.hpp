@@ -50,6 +50,7 @@ struct Vec3iHash {
 struct Level {
     std::unordered_map<ChunkPos, std::unique_ptr<Chunk>, ChunkPosHash> chunks;
     std::unordered_map<ChunkPos, std::unique_ptr<Mesh>, ChunkPosHash> meshes;
+    std::unordered_map<ChunkPos, std::unique_ptr<Mesh>, ChunkPosHash> water_meshes;
     std::unordered_map<glm::ivec3, uint8_t, Vec3iHash> pending_block_modifies;
 
     Level() = default;

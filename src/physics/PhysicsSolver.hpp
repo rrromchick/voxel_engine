@@ -17,6 +17,8 @@ struct PhysicsSolver {
 
     static FluidType check_fluid(Level *level, const glm::vec3 &pos, const glm::vec3 &half);
     static bool is_block_inside(int x, int y, int z, const glm::vec3 &pos, const glm::vec3 &half);
+    
+    void resolve_collisions(ECS &ecs);
 
 private:
     glm::vec3 gravity;
