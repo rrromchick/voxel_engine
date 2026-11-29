@@ -407,6 +407,8 @@ void StateGame::process_network_packets() {
                 auto y = packet.read<int32_t>();
                 auto z = packet.read<int32_t>();
                 auto block_id = packet.read<uint8_t>();
+                uint32_t modifying_player_id = packet.read<uint32_t>();
+                uint8_t broken_block_id = packet.read<uint8_t>();
 
                 if (global.ecs->level) {
                     bool success = global.ecs->level->set_voxel(x, y, z, block_id);
@@ -448,14 +450,17 @@ void StateGame::process_network_packets() {
                     }
                 }
 
-                uint32_t player_id = has_spawned ? local_player_id : 0;
-                ECS::Object player_obj { global.ecs.get(), static_cast<EntityId>(player_id) };
-                if (player_obj.is_valid() && player_obj.has<InventoryComponent>()) {
-                    auto &inv = player_obj.get<InventoryComponent>();
-                    if (block_id == 0) {                    
-                        // AIR block
-                    } else {
-                        inv.consume_active_item();
+                if (has_spawned && modifying_player_id == local_player_id) {
+                    ECS::Object player_obj { global.ecs.get(), static_cast<EntityId>(local_player_id) };
+                    if (player_obj.is_valid() && player_obj.has<InventoryComponent>()) {
+                        auto &inv = player_obj.get<InventoryComponent>();
+                        if (block_id == 0) {
+                            if (broken_block_id != 0) {
+                                inv.add_item(broken_block_id, 1);
+                            }
+                        } else {
+                            inv.consume_active_item();
+                        }
                     }
                 }
                 break;
@@ -886,11 +891,6 @@ void StateGame::update() {
                     packet.write<int32_t>(block_hit->voxel_pos.z);
                     packet.write<uint8_t>(0); 
                     server_conn->send_packet(packet);
-
-                    if (player.has<InventoryComponent>()) {
-                        player.get<InventoryComponent>().add_item(broken_block, 1);
-                    }
-
                     block_action_cooldown = 0.2f;
                 }
             } else if (mouse->buttons[GLFW_MOUSE_BUTTON_2].down) { 
@@ -907,9 +907,7 @@ void StateGame::update() {
                             packet.write<int32_t>(target_pos.y);
                             packet.write<int32_t>(target_pos.z);
                             packet.write<uint8_t>(active.id);
-                            server_conn->send_packet(packet);
-
-                            inv.consume_active_item();
+                            server_conn->send_packet(packet); 
                             block_action_cooldown = 0.2f;
                         }
                     }

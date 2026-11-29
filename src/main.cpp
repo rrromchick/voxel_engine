@@ -31,6 +31,8 @@ struct PlayerSessionInfo {
 
 static std::unordered_map<uint32_t, PlayerSessionInfo> entity_to_session;
 static std::unordered_map<uint32_t, float> knockback_timers;
+static std::unordered_map<uint32_t, float> player_block_cooldowns;
+
 static Database server_db("world_data.db");
 
 static std::atomic<bool> server_running{ true };
@@ -476,6 +478,34 @@ void process_client_packet(const std::shared_ptr<Connection> &client, Packet &pa
             auto z = packet.read<int32_t>();
             auto block_id = packet.read<uint8_t>();
 
+            auto player_id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(client->get_user_data())) - 1;
+
+            if (player_block_cooldowns.find(player_id) != player_block_cooldowns.end()) {
+                break;
+            }
+            player_block_cooldowns[player_id] = 0.2f;
+
+            ECS::Object player_obj { global.ecs.get(), static_cast<EntityId>(player_id) };
+            if (block_id != 0 && player_obj.is_valid() && player_obj.has<TransformComponent>() && player_obj.has<HitboxComponent>()) {
+                auto &trans = player_obj.get<TransformComponent>();
+                auto &hb = player_obj.get<HitboxComponent>();
+
+                glm::vec3 min_a = { trans.position.x - hb.halfsize.x, trans.position.y, trans.position.z - hb.halfsize.z };
+                glm::vec3 max_a = { trans.position.x + hb.halfsize.x, trans.position.y + hb.halfsize.y * 2.0f, trans.position.z + hb.halfsize.z };
+
+                glm::vec3 block_min = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+                glm::vec3 block_max = { static_cast<float>(x + 1), static_cast<float>(y + 1), static_cast<float>(z + 1) };
+
+                bool overlap_x = (min_a.x < block_max.x) && (max_a.x > block_min.x);
+                bool overlap_y = (min_a.y < block_max.y) && (max_a.y > block_min.y);
+                bool overlap_z = (min_a.z < block_max.z) && (max_a.z > block_min.z);
+
+                if (overlap_x && overlap_y && overlap_z) {
+                    break;
+                }
+            }
+
+
             uint8_t broken_block_id = 0;
             if (global.ecs->level) {
                 broken_block_id = global.ecs->level->get_voxel_id(x, y, z);
@@ -494,12 +524,12 @@ void process_client_packet(const std::shared_ptr<Connection> &client, Packet &pa
                 packet_modify.write<int32_t>(y);
                 packet_modify.write<int32_t>(z);
                 packet_modify.write<uint8_t>(block_id);
+                packet_modify.write<uint32_t>(player_id);
+                packet_modify.write<uint8_t>(broken_block_id);
 
                 broadcast_packet_all(packet_modify);
             }
 
-            auto player_id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(client->get_user_data())) - 1;
-            ECS::Object player_obj { global.ecs.get(), static_cast<EntityId>(player_id) };
             if (player_obj.is_valid() && player_obj.has<InventoryComponent>()) {
                 auto &inv = player_obj.get<InventoryComponent>();
                 if (block_id == 0) {                    
@@ -734,6 +764,15 @@ int main(int argc, char *argv[]) {
                 it->second -= dt;
                 if (it->second <= 0.0f) {
                     it = knockback_timers.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+
+            for (auto it = player_block_cooldowns.begin(); it != player_block_cooldowns.end(); ) {
+                it->second -= dt;
+                if (it->second <= 0.0f) {
+                    it = player_block_cooldowns.erase(it);
                 } else {
                     ++it;
                 }
